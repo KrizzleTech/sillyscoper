@@ -15,7 +15,7 @@ from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-__version__ = "1.0"
+__version__ = "1.0.1"
 SCPI_PORT = 5555
 IDLE_STOP = 5.0          # stop grabbing when no browser has polled for this long
 KEEP_FRAMES = 30         # recent frames kept so a dragged image stays fetchable
@@ -632,7 +632,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def running_instance(first_port, count=20):
-    """URL of a SillyScoper already serving on this Mac, or None."""
+    """URL of a SillyScoper already serving on this computer, or None."""
     for port in range(first_port, first_port + count):
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/ping", timeout=0.3) as r:

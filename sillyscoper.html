@@ -114,7 +114,7 @@
 <body>
 <div id="wrap">
 <header>
-  <h1>SillyScoper <span id="ver" title="SillyScoper version">v1.0</span></h1>
+  <h1>SillyScoper <span id="ver" title="SillyScoper version">v1.0.1</span></h1>
   <div id="status"><span id="dot"></span><span id="statustext">connecting…</span></div>
   <div class="spacer"></div>
   <label class="toggle"><input type="checkbox" id="showhot" checked> Show clickable areas</label>
@@ -123,8 +123,8 @@
   <button id="resetbtn" title="Send *RST: back to factory settings. The nearest thing to a power cycle the scope accepts over the network.">Reset scope…</button>
   <button id="zoombtn" title="Switch between the scope screen at actual size and fitting the window">Fit to window</button>
   <button id="freeze" title="Space">Freeze view</button>
-  <button id="copy" title="⌘C">Copy</button>
-  <button id="save" title="⌘S">Save</button>
+  <button id="copy">Copy</button>
+  <button id="save">Save</button>
 </header>
 
 <div id="desk">
@@ -135,7 +135,8 @@
     <div id="offline">
       <h2>SillyScoper isn't running</h2>
       <div class="msg" id="offmsg">This page needs its little helper program on this computer to talk to the scope.</div>
-      <div class="msg">To start it, run <code>python3 sillyscoper.py</code> in a terminal in the SillyScoper folder.</div>
+      <div class="msg">To start it, run <code>python3 sillyscoper.py</code> in a terminal in the SillyScoper folder<br>
+        (on Windows: <code>python sillyscoper.py</code>).</div>
       <div class="msg small">Leave that window open while you use the scope. This page continues by itself as soon as it's running.</div>
     </div>
     <div id="picker">
@@ -154,8 +155,8 @@
 </div>
 <div id="hint">
   Click the buttons on the scope. Knobs: scroll over them, or click the left/right half to turn and the centre to push.
-  Drag the screen into Finder, Mail and other apps to drop a PNG (the view pauses while you hold the mouse).
-  The <b>print</b> key saves a PNG here. Space = freeze view · ⌘C = copy · ⌘S = save
+  Drag the screen into a folder, an email or another app to drop a PNG (the view pauses while you hold the mouse).
+  The <b>print</b> key saves a PNG here. Space = freeze view · <span id="keyhint"></span>
 </div>
 </div>
 <div id="tip"></div>
@@ -241,7 +242,7 @@ place($('picker'), SCREEN.x0, SCREEN.y0, SCREEN.x1 - SCREEN.x0, SCREEN.y1 - SCRE
 place($('offline'), SCREEN.x0, SCREEN.y0, SCREEN.x1 - SCREEN.x0, SCREEN.y1 - SCREEN.y0);
 
 // --- server not running ------------------------------------------------------
-// Opened from Finder (file://) this page can't talk to the scope: look for the
+// Opened straight from the file manager (file://) this page can't talk to the scope: look for the
 // server on localhost and move there. Served by the server, show the same card
 // if the server goes away; polling resumes by itself when it is back.
 const FROM_FILE = location.protocol === 'file:';
@@ -521,7 +522,7 @@ img.addEventListener('dragend', () => holding = false);
 img.addEventListener('dragstart', e => {
   if (!current) return e.preventDefault();
   const abs = new URL(current.url, location.href).href;
-  e.dataTransfer.setData('DownloadURL', `image/png:${current.name}:${abs}`);   // Chrome: proper filename in Finder
+  e.dataTransfer.setData('DownloadURL', `image/png:${current.name}:${abs}`);   // Chrome: proper filename when dropped into a folder
   e.dataTransfer.setData('text/uri-list', abs);
 });
 
@@ -550,11 +551,17 @@ async function save() {
 $('copy').onclick = copy;
 $('save').onclick = save;
 
+// Shortcuts use the platform's own modifier: Command on Apple devices, Ctrl elsewhere.
+const IS_MAC = /mac|iphone|ipad/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '');
+const MOD = IS_MAC ? '⌘' : 'Ctrl+';
+$('copy').title = MOD + 'C'; $('save').title = MOD + 'S';
+$('keyhint').textContent = `${MOD}C = copy · ${MOD}S = save`;
 document.addEventListener('keydown', e => {
   if (waiting) return e.preventDefault();
+  const mod = IS_MAC ? e.metaKey : e.ctrlKey;
   if (e.code === 'Space') { e.preventDefault(); setFrozen(!frozen); }
-  else if (e.metaKey && e.key === 'c' && !getSelection().toString()) { e.preventDefault(); copy(); }
-  else if (e.metaKey && e.key === 's') { e.preventDefault(); save(); }
+  else if (mod && e.key.toLowerCase() === 'c' && !getSelection().toString()) { e.preventDefault(); copy(); }
+  else if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
 });
 
 if (FROM_FILE) findServer(); else poll();
