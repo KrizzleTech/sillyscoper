@@ -1,0 +1,14 @@
+# written by the server: the last scope address you used
+sillyscoper.json
+
+# local-only extras
+SillyScoper.app/
+Start SillyScoper.command
+compare/
+scope-front.jpg
+*alias
+
+# system and Python clutter
+.DS_Store
+__pycache__/
+*.pyc

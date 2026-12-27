@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SillyScoper</title>
+<style>
+  :root { --text:#2a2d33; --muted:#7b828d; --accent:#2b7cff; --bad:#e5484d; --ok:#2fa84f; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#fff; color:var(--text); font:14px -apple-system, system-ui, sans-serif;
+         min-height:100vh; padding:16px; overflow-x:auto; }
+  #wrap { display:flex; flex-direction:column; gap:8px; }          /* width + centring set in JS */
+  header { width:100%; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  h1 { font-size:16px; margin:0; font-weight:600; }
+  #ver { font-size:11px; font-weight:500; color:var(--muted); border:1px solid #d9dce1; border-radius:10px; padding:1px 6px; vertical-align:1px; }
+  #status { color:var(--muted); font-size:12px; display:flex; align-items:center; gap:6px; }
+  #dot { width:8px; height:8px; border-radius:50%; background:var(--muted); }
+  .spacer { flex:1; }
+  button { background:#f3f4f6; color:var(--text); border:1px solid #d9dce1; border-radius:6px;
+           padding:6px 12px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  a.btn { background:#f3f4f6; color:var(--text); border:1px solid #d9dce1; border-radius:6px; padding:6px 12px;
+          text-decoration:none; }
+  a.btn:hover { border-color:var(--accent); }
+  a.btn[hidden] { display:none; }
+
+  /* The front panel is scope-front.svg (drawn by make-scope-front.py) in a 1500x1001 frame; we show the crop x 165-1335, y 255-875. */
+  /* Scaled so the LCD shows the scope's 800x480 screenshot at exactly 1:1 (sizes set in JS). */
+  #desk { position:relative; overflow:hidden; }
+  #stage { position:absolute; aspect-ratio:1500/1001; }
+  #photo { position:absolute; inset:0; width:100%; height:100%; user-select:none; -webkit-user-drag:none; }
+  #lcd { position:absolute; background:#000; border-radius:2px; }
+
+  #screen { position:absolute; z-index:1; cursor:grab; }
+  #screen.native { image-rendering:pixelated; }   /* 1:1 (or 2x on Retina): keep pixels crisp */
+  #screen:not([src]) { visibility:hidden; }
+  #badge { position:absolute; z-index:2; background:var(--accent); color:#fff; font-weight:600; font-size:11px;
+           padding:1px 7px; border-radius:3px; display:none; transform:translate(-100%, 0); }
+
+  .hot { position:absolute; border-radius:6px; cursor:pointer; transition:box-shadow .12s, background .12s; }
+  body.show-hot .hot { box-shadow:0 0 0 1.5px rgba(43,124,255,.55); background:rgba(43,124,255,.07); }
+  .hot:hover, body.show-hot .hot:hover { box-shadow:0 0 0 2px var(--accent); background:rgba(43,124,255,.12); }
+  label.toggle { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); cursor:pointer; user-select:none; }
+
+  /* scope picker: sits over the LCD */
+  #picker { position:absolute; background:rgba(17,19,23,.94); color:#e6e8eb; border-radius:2px; display:none;
+            flex-direction:column; align-items:center; justify-content:center; gap:10px; padding:4%; text-align:center;
+            font-size:14px; z-index:3; }
+  #picker.open { display:flex; }
+  #picker h2 { margin:0; font-size:1.25em; font-weight:600; }
+  #picker .msg { color:#aab1bb; max-width:90%; }
+  #picker .msg.err { color:#ff8a8a; }
+  #picker form { display:flex; gap:6px; }
+  #picker input { font:inherit; padding:6px 8px; border-radius:6px; border:1px solid #3a404a; background:#0c0e11;
+                  color:#fff; width:12em; }
+  #picker button { background:#2b313a; color:#fff; border-color:#3a404a; }
+  #picker button.primary { background:var(--accent); border-color:var(--accent); }
+  #found { display:flex; flex-direction:column; gap:4px; max-height:40%; overflow:auto; }
+  #found button { text-align:left; }
+  #picker .close { position:absolute; top:6px; right:8px; background:none; border:none; color:#aab1bb; font-size:1.3em; padding:2px 6px; }
+  /* "server not running" card: same place as the picker, above it */
+  #offline { position:absolute; background:rgba(17,19,23,.96); color:#e6e8eb; border-radius:2px; display:none;
+             flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:4%; text-align:center;
+             font-size:14px; z-index:4; }
+  #offline.open { display:flex; }
+  #offline h2 { margin:0; font-size:1.25em; font-weight:600; }
+  #offline .msg { color:#aab1bb; max-width:85%; line-height:1.5; }
+  #offline .small { font-size:12px; }
+  #offline code { background:#2b313a; padding:1px 5px; border-radius:4px; color:#e6e8eb; }
+  /* lamps: lit from the scope's real state (see applyLights) */
+  .lamp { position:absolute; pointer-events:none; opacity:0; transition:opacity .15s; }
+  .lamp.on { opacity:1; }
+  .lamp.led { border-radius:18%; background:#8dff4a; box-shadow:0 0 6px 2px rgba(120,255,60,.75); }
+  .lamp.key { mix-blend-mode:multiply; }
+  .lamp.chkey { mix-blend-mode:multiply; filter:saturate(1.3); }   /* multiply keeps the key's lettering */
+  /* channel label boxes under the inputs */
+  .lbl { position:absolute; display:flex; align-items:center; background:#fff; border:calc(var(--u) * 1) solid #b9b4ad;
+         border-radius:calc(var(--u) * 3); overflow:hidden; z-index:2; }
+  .lbl input { flex:1; min-width:0; border:0; outline:0; background:none; font:600 calc(var(--u) * 9.5) ui-monospace, Menlo, monospace;
+               padding:0 0 0 calc(var(--u) * 5); color:var(--text); height:100%; }
+  .lbl input::placeholder { color:#b3b7bd; font-weight:400; }
+  .lbl button { border:0; background:none; padding:0 calc(var(--u) * 4); font-size:calc(var(--u) * 11); line-height:1; color:#8a9099; height:100%; border-radius:0; }
+  .lbl button:hover { color:var(--bad); }
+  .lbl:focus-within { box-shadow:0 0 0 calc(var(--u) * 1.2) var(--accent); }
+  /* shown while the scope takes a label in: blocks the panel until the new label is on screen */
+  #wait { position:absolute; inset:0; z-index:6; display:none; align-items:flex-end; justify-content:center; background:rgba(255,255,255,.35); cursor:progress; }
+  #wait.open { display:flex; }
+  #wait .card { margin-bottom:9%; background:#1f2329; color:#fff; border-radius:10px; padding:12px 18px; display:flex; align-items:center; gap:12px;
+                font-size:14px; box-shadow:0 6px 24px rgba(0,0,0,.3); font-variant-numeric:tabular-nums; }
+  #wait .spin { width:18px; height:18px; border-radius:50%; border:3px solid rgba(255,255,255,.25); border-top-color:#fff; animation:spin .8s linear infinite; }
+  #wait small { color:#aab1bb; display:block; margin-top:2px; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  #scopebtn { font-variant-numeric:tabular-nums; }
+  .hot.pressed { background:rgba(43,124,255,.35); transform:scale(.96); }
+  .hot.active-ch { box-shadow:0 0 0 2px var(--ok); }
+  .knob { border-radius:50%; cursor:ew-resize; }
+  .knob::before, .knob::after { position:absolute; top:50%; transform:translateY(-50%); font-size:12px; color:var(--accent);
+           opacity:0; transition:opacity .12s; pointer-events:none; font-weight:700; }
+  .knob::before { content:'↺'; right:100%; margin-right:3px; }
+  .knob::after  { content:'↻'; left:100%;  margin-left:3px; }
+  .knob:hover::before, .knob:hover::after { opacity:1; }
+  .knob .core { position:absolute; inset:30%; border-radius:50%; cursor:pointer; }
+  .knob:hover .core { box-shadow:inset 0 0 0 2px rgba(43,124,255,.5); }
+
+  #tip { position:fixed; pointer-events:none; background:#1f2329; color:#fff; font-size:12px; padding:4px 8px;
+         border-radius:4px; opacity:0; transition:opacity .1s; white-space:nowrap; z-index:5; }
+  #hint { color:var(--muted); font-size:12px; text-align:center; line-height:1.6; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#1f2329; color:#fff;
+           padding:8px 14px; border-radius:6px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  #toast.err { background:var(--bad); }
+</style>
+</head>
+<body>
+<div id="wrap">
+<header>
+  <h1>SillyScoper <span id="ver" title="SillyScoper version">v1.0</span></h1>
+  <div id="status"><span id="dot"></span><span id="statustext">connecting…</span></div>
+  <div class="spacer"></div>
+  <label class="toggle"><input type="checkbox" id="showhot" checked> Show clickable areas</label>
+  <button id="scopebtn" title="Choose which scope to connect to">Scope…</button>
+  <a id="weblink" class="btn" target="_blank" rel="noopener" hidden title="Open the scope's built-in web page in a new tab">Scope web page ↗</a>
+  <button id="resetbtn" title="Send *RST: back to factory settings. The nearest thing to a power cycle the scope accepts over the network.">Reset scope…</button>
+  <button id="zoombtn" title="Switch between the scope screen at actual size and fitting the window">Fit to window</button>
+  <button id="freeze" title="Space">Freeze view</button>
+  <button id="copy" title="⌘C">Copy</button>
+  <button id="save" title="⌘S">Save</button>
+</header>
+
+<div id="desk">
+  <div id="stage">
+    <img id="photo" src="scope-front.svg" alt="">
+    <div id="lcd"></div>
+    <div id="badge">FROZEN</div>
+    <div id="offline">
+      <h2>SillyScoper isn't running</h2>
+      <div class="msg" id="offmsg">This page needs its little helper program on this computer to talk to the scope.</div>
+      <div class="msg">To start it, run <code>python3 sillyscoper.py</code> in a terminal in the SillyScoper folder.</div>
+      <div class="msg small">Leave that window open while you use the scope. This page continues by itself as soon as it's running.</div>
+    </div>
+    <div id="picker">
+      <button class="close" id="pickclose" title="Close">×</button>
+      <h2>Connect to a scope</h2>
+      <div class="msg" id="pickmsg">Find scopes on your network, or type the scope's IP address<br>
+        (on the scope: Utility → IO Setting → LAN Config).</div>
+      <form id="ipform"><input id="ipin" placeholder="192.168.1.50" autocomplete="off" spellcheck="false">
+        <button class="primary" type="submit">Connect</button></form>
+      <button id="findbtn">Find scopes on network</button>
+      <div id="found"></div>
+    </div>
+  </div>
+  <img id="screen" alt="Oscilloscope screen" draggable="true">
+  <div id="wait"><div class="card"><div class="spin"></div><div><span id="waitmsg"></span><small id="waitsub"></small></div></div></div>
+</div>
+<div id="hint">
+  Click the buttons on the scope. Knobs: scroll over them, or click the left/right half to turn and the centre to push.
+  Drag the screen into Finder, Mail and other apps to drop a PNG (the view pauses while you hold the mouse).
+  The <b>print</b> key saves a PNG here. Space = freeze view · ⌘C = copy · ⌘S = save
+</div>
+</div>
+<div id="tip"></div>
+<div id="toast"></div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const PW = 1500, PH = 1001;                       // photo size in px
+const SCREEN = { x0:269, y0:339, x1:845, y1:664 };  // LCD area in the photo
+
+// [id, label, cx, cy, w, h]  (photo pixels)
+const BUTTONS = [
+  ['QOFF','Measurement menu: switch Vertical / Horizontal',218,341,46,28],
+  ['QM1','Add measurement 1',218,385,46,34], ['QM2','Add measurement 2',218,430,46,34], ['QM3','Add measurement 3',218,475,46,34],
+  ['QM4','Add measurement 4',218,518,46,34], ['QM5','Add measurement 5',218,562,46,34], ['QM6','Add measurement 6',218,606,46,34],
+  ['QPRevious','Previous measurements',218,648,40,24], ['QNEXt','More measurements',218,677,40,24],
+  ['CLEAR','Clear',1013,320,62,32], ['AUTO','Auto',1086,320,62,32], ['RUNSTOP','Run / Stop',1160,320,62,32], ['SINGLE','Single',1236,320,62,32],
+  ['MEASure','Measure',1072,381,50,26], ['ACQuire','Acquire',1128,381,50,26], ['STORage','Storage',1184,381,50,26],
+  ['CURSor','Cursor',1072,419,50,26], ['DISPlay','Display',1128,419,50,26], ['UTILity','Utility',1184,419,50,26],
+  ['HELP','Help',1267,382,50,30], ['PRINT','Save screenshot',1267,420,50,30],
+  ['CH1','CH1',974,467,54,34], ['CH2','CH2',974,507,54,34], ['CH3','CH3',974,546,54,34], ['CH4','CH4',974,585,54,34], ['LA','LA',972,625,50,30], ['SOURce','Source: built-in signal generator',972,665,50,30],
+  ['MATH','Math',1033,550,50,26], ['REF','Ref',1093,550,50,26],
+  ['HMENu','Horizontal menu',1174,550,50,26],
+  ['TMODe','Trigger mode',1266,494,48,28], ['TMENu','Trigger menu',1266,605,48,28], ['FORCE','Force trigger',1266,647,48,28],
+  ['MPRevious','Menu page up',904,341,46,28],
+  ['F1','Menu key 1',904,385,46,34], ['F2','Menu key 2',904,430,46,34], ['F3','Menu key 3',904,475,46,34],
+  ['F4','Menu key 4',904,518,46,34], ['F5','Menu key 5',904,562,46,34], ['F6','Menu key 6',904,606,46,34],
+  ['MNEXt','Menu page down',904,648,46,28],
+];
+// [id, label, cx, cy, r]
+const KNOBS = [
+  ['multi','Multifunction knob: moves through the open menu (push: select)',988,400,22],
+  ['vpos','Vertical position (push: zero)',1049,486,21], ['vscale','Vertical scale (push: fine/coarse)',1050,628,30],
+  ['hpos','Horizontal position (push: zero)',1176,487,21], ['hscale','Horizontal scale (push: zoom)',1176,627,30],
+  ['tlevel','Trigger level (push: zero)',1271,549,21],
+];
+
+const pct = (v, of) => (v / of * 100) + '%';
+function place(el, x, y, w, h) {
+  Object.assign(el.style, { left:pct(x, PW), top:pct(y, PH), width:pct(w, PW), height:pct(h, PH) });
+}
+
+// --- layout: scale the photo so the live screen is shown 1:1 ----------------
+// "Actual size": 480 screenshot px fill the photo's LCD height, so the photo is
+// scaled up around the screenshot (not the other way round). "Fit": shrink to window.
+const CROP = { x:165, y:255, w:1170, h:620 };      // region of the photo around the scope
+const LCD_W = 800, LCD_H = 480;                    // DS1000Z screenshot size
+const S_NATIVE = LCD_H / (SCREEN.y1 - SCREEN.y0);  // photo px -> CSS px at 1:1
+const img = $('screen');
+place($('lcd'), SCREEN.x0, SCREEN.y0, SCREEN.x1 - SCREEN.x0, SCREEN.y1 - SCREEN.y0);
+let zoomMode = 'actual';
+try { zoomMode = localStorage.getItem('sillyscoper.zoom') || 'actual'; } catch {}
+
+function layout() {
+  const avail = document.documentElement.clientWidth - 32;           // minus body padding
+  const s = zoomMode === 'fit' ? Math.min(S_NATIVE, avail / CROP.w) : S_NATIVE;
+  const W = Math.round(CROP.w * s), H = Math.round(CROP.h * s);
+  const wrap = $('wrap'), desk = $('desk'), stage = $('stage');
+  wrap.style.width = W + 'px';
+  wrap.style.marginLeft = Math.max(0, Math.round((avail - W) / 2)) + 'px';   // whole px: no blurry half-pixel offsets
+  Object.assign(desk.style, { width:W + 'px', height:H + 'px' });
+  Object.assign(stage.style, { width:PW * s + 'px', left:-CROP.x * s + 'px', top:-CROP.y * s + 'px' });
+  stage.style.setProperty('--u', s + 'px');                           // one panel unit, for things sized with the panel
+  // Screenshot: exact integer size, centred on the photo's LCD.
+  const sh = Math.round(LCD_H * s / S_NATIVE), sw = Math.round(sh * LCD_W / LCD_H);
+  const cx = ((SCREEN.x0 + SCREEN.x1) / 2 - CROP.x) * s, cy = ((SCREEN.y0 + SCREEN.y1) / 2 - CROP.y) * s;
+  Object.assign(img.style, { width:sw + 'px', height:sh + 'px',
+                             left:Math.round(cx - sw / 2) + 'px', top:Math.round(cy - sh / 2) + 'px' });
+  img.classList.toggle('native', sh === LCD_H);
+  $('zoombtn').textContent = zoomMode === 'fit' ? 'Actual size' : 'Fit to window';
+  $('zoombtn').classList.toggle('on', zoomMode === 'fit');
+}
+$('zoombtn').onclick = () => {
+  zoomMode = zoomMode === 'fit' ? 'actual' : 'fit';
+  try { localStorage.setItem('sillyscoper.zoom', zoomMode); } catch {}
+  layout();
+};
+window.addEventListener('resize', layout);
+layout();
+Object.assign($('badge').style, { left:pct(SCREEN.x1 - 6, PW), top:pct(SCREEN.y0 + 6, PH) });
+place($('picker'), SCREEN.x0, SCREEN.y0, SCREEN.x1 - SCREEN.x0, SCREEN.y1 - SCREEN.y0);
+place($('offline'), SCREEN.x0, SCREEN.y0, SCREEN.x1 - SCREEN.x0, SCREEN.y1 - SCREEN.y0);
+
+// --- server not running ------------------------------------------------------
+// Opened from Finder (file://) this page can't talk to the scope: look for the
+// server on localhost and move there. Served by the server, show the same card
+// if the server goes away; polling resumes by itself when it is back.
+const FROM_FILE = location.protocol === 'file:';
+const offline = $('offline');
+function showOffline() {
+  if (!offline.classList.contains('open')) $('offmsg').textContent =
+    'This page needs its little helper program on this computer to talk to the scope.';
+  offline.classList.add('open');
+  setStatus('server not running', 'var(--bad)');
+}
+function hideOffline() { offline.classList.remove('open'); }
+async function findServer() {
+  for (let port = 8000; port < 8005; port++) {
+    try {
+      const r = await fetch(`http://localhost:${port}/ping`, { cache:'no-store', signal:AbortSignal.timeout(600) });
+      if ((await r.json()).app === 'sillyscoper') return location.replace(`http://localhost:${port}/`);
+    } catch {}
+  }
+  showOffline();
+  setTimeout(findServer, 700);
+}
+
+// --- lamps ---------------------------------------------------------------------
+// Drawn over the panel, under the clickable areas. Shapes are in panel units.
+const lamps = {};
+function lamp(id, cls, x, y, w, h, clip, color) {
+  const el = document.createElement('div');
+  el.className = 'lamp ' + cls; place(el, x, y, w, h);
+  if (clip) el.style.clipPath = `polygon(${clip.map(([px, py]) => `${(px - x) / w * 100}% ${(py - y) / h * 100}%`).join(',')})`;
+  if (color) el.style.background = color;
+  $('stage').appendChild(el); lamps[id] = el;
+}
+lamp('AUTO', 'led', 1232.8, 451.8, 14, 6.5); lamp('NORM', 'led', 1257.1, 451.8, 14, 6.5); lamp('SING', 'led', 1283, 451.8, 14, 6.5);
+lamp('SRC', 'key', 951, 649, 43.9, 26.9, [[954.5,649],[991.4,649],[994.9,662.5],[991.4,675.9],[954.5,675.9],[951,662.5]], '#9dff7a');
+lamp('RUN', 'key', 1126, 306, 62, 32, [[1138,306],[1188,306],[1188,338],[1134,338],[1126,330],[1126,318]]);
+// Channel keys glow green when the channel is on, whatever its colour; the coloured rim stays as it is.
+[466.3, 505.8, 544.7, 584].forEach((cy, i) =>
+  lamp('CH' + (i + 1), 'key chkey', 950.6, cy - 13.4, 43.9, 26.9, [[956.3,cy-10.4],[988.8,cy-10.4],[991.5,cy],[988.8,cy+10.4],[956.3,cy+10.4],[953.6,cy]], '#6dff1f'));
+function applyLights(l) {
+  for (const m of ['AUTO', 'NORM', 'SING']) lamps[m].classList.toggle('on', l.sweep === m);
+  const stopped = l.status === 'STOP';
+  lamps.RUN.style.background = stopped ? '#ff5a4d' : '#7dff5a';
+  lamps.RUN.classList.toggle('on', !!l.status);
+  (l.ch || []).forEach((on, i) => lamps['CH' + (i + 1)].classList.toggle('on', on));
+  lamps.SRC.classList.toggle('on', (l.src || []).some(Boolean));
+}
+
+// --- "show clickable areas" toggle (remembered per browser) ------------------
+const showhot = $('showhot');
+try { showhot.checked = localStorage.getItem('sillyscoper.showhot') !== '0'; } catch {}
+const applyShowhot = () => document.body.classList.toggle('show-hot', showhot.checked);
+showhot.onchange = () => { applyShowhot(); try { localStorage.setItem('sillyscoper.showhot', showhot.checked ? '1' : '0'); } catch {} };
+applyShowhot();
+
+// --- scope picker --------------------------------------------------------------
+const picker = $('picker');
+let pickerDismissed = false, pickerAuto = false, scopeIp = null;
+function openPicker(msg, err, auto = true) {
+  pickerAuto = auto;
+  if (msg) { $('pickmsg').innerHTML = msg; $('pickmsg').classList.toggle('err', !!err); }
+  if (scopeIp && !$('ipin').value) $('ipin').value = scopeIp;
+  picker.classList.add('open');
+}
+function closePicker() { picker.classList.remove('open'); }
+$('scopebtn').onclick = () => { pickerDismissed = false; openPicker(null, false, false); };
+$('pickclose').onclick = () => { pickerDismissed = true; closePicker(); };
+async function useScope(ip) {
+  $('pickmsg').textContent = `Connecting to ${ip}…`; $('pickmsg').classList.remove('err');
+  try {
+    const j = await (await fetch('/scope', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ ip }) })).json();
+    if (j.ok) { toast(j.msg); closePicker(); shownSeq = 0; pickerDismissed = false; }
+    else openPicker(j.msg, true, false);
+  } catch { openPicker('Bridge not reachable: is sillyscoper.py running?', true, false); }
+}
+$('ipform').onsubmit = e => { e.preventDefault(); const ip = $('ipin').value.trim(); if (ip) useScope(ip); };
+$('findbtn').onclick = async () => {
+  const btn = $('findbtn'), list = $('found');
+  btn.disabled = true; btn.textContent = 'Searching…'; list.innerHTML = '';
+  try {
+    const { scopes } = await (await fetch('/discover')).json();
+    if (!scopes.length) list.innerHTML = '<div class="msg err">No instruments found. Is the scope on and on this network?</div>';
+    for (const s of scopes) {
+      const f = s.idn.split(',');
+      const b = document.createElement('button');
+      b.textContent = `${(f[1] || 'Instrument').trim()}  ·  ${s.ip}`;
+      b.onclick = () => useScope(s.ip);
+      list.appendChild(b);
+    }
+  } catch { list.innerHTML = '<div class="msg err">Search failed: is sillyscoper.py running?</div>'; }
+  btn.disabled = false; btn.textContent = 'Find scopes on network';
+};
+
+// --- helpers ---------------------------------------------------------------
+function toast(msg, err) {
+  const t = $('toast'); t.textContent = msg; t.className = err ? 'err' : ''; t.style.opacity = 1;
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.style.opacity = 0, err ? 3500 : 1300);
+}
+function setStatus(text, color) { $('statustext').textContent = text; $('dot').style.background = color; }
+const tip = $('tip');
+function bindTip(el, text) {
+  el.addEventListener('mouseenter', () => { tip.textContent = text; tip.style.opacity = 1; });
+  el.addEventListener('mousemove', e => { tip.style.left = (e.clientX + 14) + 'px'; tip.style.top = (e.clientY + 14) + 'px'; });
+  el.addEventListener('mouseleave', () => tip.style.opacity = 0);
+}
+
+// Controls go out one at a time; knob turns made while one is in flight are merged.
+let chain = Promise.resolve();
+const pendingTurns = {};
+function control(body) {
+  chain = chain.then(async () => {
+    try {
+      const r = await fetch('/control', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(body) });
+      const j = await r.json();
+      toast(j.msg, !j.ok);
+      if (j.ch) markChannel(j.ch);
+    } catch (e) { toast('Bridge not reachable', true); }
+  });
+}
+function turn(id, d) {
+  if (pendingTurns[id] !== undefined) { pendingTurns[id] += d; return; }
+  pendingTurns[id] = d;
+  chain = chain.then(() => { const delta = pendingTurns[id]; delete pendingTurns[id]; if (delta) control({ knob:id, delta }); });
+}
+
+// --- build hotspots ----------------------------------------------------------
+const stage = $('stage'), hotById = {};
+for (const [id, label, cx, cy, w, h] of BUTTONS) {
+  const el = document.createElement('div');
+  el.className = 'hot'; place(el, cx - w / 2, cy - h / 2, w, h); bindTip(el, label);
+  el.addEventListener('click', () => {
+    el.classList.add('pressed'); setTimeout(() => el.classList.remove('pressed'), 150);
+    if (id === 'PRINT') return save();
+    control({ key:id });
+  });
+  stage.appendChild(el); hotById[id] = el;
+}
+for (const [id, label, cx, cy, r] of KNOBS) {
+  const el = document.createElement('div');
+  el.className = 'hot knob'; place(el, cx - r, cy - r, 2 * r, 2 * r); bindTip(el, label);
+  const core = document.createElement('div'); core.className = 'core'; el.appendChild(core);
+  core.addEventListener('click', e => { e.stopPropagation(); control({ knob:id, push:true }); });
+  el.addEventListener('click', e => {
+    const b = el.getBoundingClientRect();
+    turn(id, e.clientX < b.left + b.width / 2 ? -1 : 1);
+  });
+  let acc = 0;
+  el.addEventListener('wheel', e => {
+    e.preventDefault();
+    acc += (Math.abs(e.deltaY) > Math.abs(e.deltaX) ? -e.deltaY : e.deltaX);
+    const step = e.deltaMode === 1 ? 1 : 40;         // lines (mouse wheel) vs pixels (trackpad)
+    while (Math.abs(acc) >= step) { const d = Math.sign(acc); acc -= d * step; turn(id, d); }
+  }, { passive:false });
+  stage.appendChild(el);
+}
+function markChannel(n) {
+  for (const c of [1, 2, 3, 4]) hotById['CH' + c].classList.toggle('active-ch', c === n);
+}
+
+// --- channel labels ---------------------------------------------------------------
+// The server sets these by editing the scope's setup (see set_label in sillyscoper.py); the
+// scope redraws about 3 s later. The boxes show what the scope reports, unless you're typing.
+const lblInputs = [], LBL_COLORS = ['#d9b91c', '#3fb3c6', '#e070ae', '#2261b5'];
+[819, 945, 1071, 1197].forEach((cx, i) => {
+  const ch = i + 1, box = document.createElement('div');
+  box.className = 'lbl'; place(box, cx - 40, 820, 80, 17); box.style.borderColor = LBL_COLORS[i];
+  box.innerHTML = `<input maxlength="4" placeholder="label" spellcheck="false" autocomplete="off" title="CH${ch} label: up to 4 characters, e.g. 3.3V or +5V. Enter to set it on the scope."><button title="Hide the CH${ch} label">×</button>`;
+  const input = box.querySelector('input');
+  input.addEventListener('input', () => { input.dirty = true; });
+  input.addEventListener('blur', () => { input.dirty = false; });
+  input.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); sendLabel(ch, input); } });
+  box.querySelector('button').onclick = () => { input.value = ''; sendLabel(ch, input); };
+  $('stage').appendChild(box); lblInputs.push(input);
+});
+async function sendLabel(ch, input, force) {
+  const text = input.value;
+  if (text && !/^[ -~]{1,4}$/.test(text)) return toast('Labels: up to 4 plain characters', true);
+  input.hold = Date.now() + 10000;                 // don't let the scope's old label flow back into the box meanwhile
+  if (!waiting) startWait(ch, text);
+  try {
+    const j = await (await fetch('/label', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ ch, text, force:!!force }) })).json();
+    if (j.stopped) return confirm(j.msg + '\n\nChange the label anyway?') ? sendLabel(ch, input, true) : endWait();
+    if (!j.ok) { endWait(); return toast(j.msg, true); }
+    input.dirty = false; input.hold = Date.now() + 5000;
+    waiting.sent = true; waiting.seq = latestSeq;                          // now wait for the scope to redraw
+  } catch { endWait(); toast('Bridge not reachable', true); }
+}
+// The scope reloads its whole setup to take a label (relays click, the screen freezes for a few
+// seconds). Until the new label is reported and two fresh screenshots have arrived, block the panel.
+let waiting = null, latestSeq = 0;
+function startWait(ch, text) {
+  waiting = { ch, text, t0:Date.now(), sent:false, seq:0 };
+  $('waitmsg').textContent = text ? `Setting CH${ch} label “${text}”…` : `Hiding the CH${ch} label…`;
+  $('wait').classList.add('open'); document.activeElement && document.activeElement.blur();
+  tickWait();
+}
+function endWait(msg) {
+  if (!waiting) return;
+  waiting = null; $('wait').classList.remove('open');
+  if (msg) toast(msg);
+}
+function tickWait() {
+  if (!waiting) return;
+  const secs = Math.round((Date.now() - waiting.t0) / 1000);
+  $('waitsub').textContent = `The scope reloads its setup: about 8 s · ${secs} s`;
+  if (secs > 25) return endWait('Still waiting for the scope: check its screen');
+  setTimeout(tickWait, 250);
+}
+function checkWait(labels) {
+  if (!waiting || !waiting.sent || !labels) return;
+  const l = labels[waiting.ch - 1], shown = waiting.text ? l.on && l.text === waiting.text : !l.on;
+  if (shown && latestSeq >= waiting.seq + 2) endWait(waiting.text ? `CH${waiting.ch} label: ${waiting.text}` : `CH${waiting.ch} label hidden`);
+}
+function showLabels(list) {
+  (list || []).forEach((l, i) => {
+    const input = lblInputs[i];
+    if (input.dirty || document.activeElement === input && input.value || Date.now() < (input.hold || 0)) return;
+    const v = l.on ? l.text : '';
+    if (input.value !== v) input.value = v;
+  });
+}
+
+// --- reset ------------------------------------------------------------------------
+$('resetbtn').onclick = async () => {
+  if (!confirm('Reset the scope to factory settings (*RST)?\n\nThis discards the current setup: channels, scales, trigger, measurements. It does not reboot the scope; nothing sent over the network can.')) return;
+  try {
+    const j = await (await fetch('/reset', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:'{}' })).json();
+    toast(j.msg, !j.ok);
+  } catch { toast('Bridge not reachable', true); }
+};
+
+// --- live screen -------------------------------------------------------------
+let frozen = false, holding = false, shownSeq = 0, current = null, loading = false;
+async function poll() {
+  if (document.hidden) return setTimeout(poll, 1000);     // tab in the background: stop asking, so the server lets the scope rest
+  try {
+    const s = await (await fetch('/latest', { cache:'no-store' })).json();
+    hideOffline();
+    scopeIp = s.ip;
+    if (s.version) $('ver').textContent = 'v' + s.version;             // the running server's version
+    $('scopebtn').textContent = s.ip ? `Scope: ${s.ip}` : 'Choose scope…';
+    const web = $('weblink');
+    web.hidden = !s.ip;
+    if (s.ip && web.getAttribute('href') !== `http://${s.ip}/`) web.href = `http://${s.ip}/`;
+    if (!s.ip) {
+      setStatus('no scope selected', 'var(--bad)');
+      if (!pickerDismissed) openPicker();
+    } else if (s.error) {
+      setStatus(`${s.ip}: ${s.error}`, 'var(--bad)');
+      if (!pickerDismissed && !picker.classList.contains('open'))
+        openPicker(`Can't reach the scope at <b>${s.ip}</b>. Check it's on and connected, or pick another.`, true);
+    } else if (s.seq) {
+      setStatus(`${(s.idn.split(',')[1] || 'Rigol').trim()} @ ${s.ip} · ${s.fps} fps · knobs on CH${s.ch}`, 'var(--ok)');
+      if (pickerAuto) closePicker();
+    }
+    if (s.ch) markChannel(s.ch);
+    if (s.lights && s.lights.sweep) applyLights(s.lights);
+    latestSeq = s.seq || latestSeq;
+    if (s.lights && s.lights.labels) { showLabels(s.lights.labels); checkWait(s.lights.labels); }
+    if (s.seq && s.seq !== shownSeq && !frozen && !holding && !loading) {
+      const url = `/frame/${s.seq}/${s.name}`;
+      loading = true;
+      const pre = new Image();                       // preload, then swap: no flicker
+      pre.onload = () => { if (!frozen && !holding) { img.src = url; shownSeq = s.seq; current = { url, name:s.name }; } loading = false; };
+      pre.onerror = () => { loading = false; };
+      pre.src = url;
+    }
+  } catch (e) {
+    showOffline();
+  }
+  setTimeout(poll, 250);
+}
+
+// Don't swap the image out from under a drag.
+img.addEventListener('mousedown', () => holding = true);
+window.addEventListener('mouseup', () => holding = false);
+img.addEventListener('dragend', () => holding = false);
+img.addEventListener('dragstart', e => {
+  if (!current) return e.preventDefault();
+  const abs = new URL(current.url, location.href).href;
+  e.dataTransfer.setData('DownloadURL', `image/png:${current.name}:${abs}`);   // Chrome: proper filename in Finder
+  e.dataTransfer.setData('text/uri-list', abs);
+});
+
+function setFrozen(v) {
+  frozen = v;
+  $('freeze').classList.toggle('on', v);
+  $('freeze').textContent = v ? 'Resume view' : 'Freeze view';
+  $('badge').style.display = v ? 'block' : 'none';
+}
+$('freeze').onclick = () => setFrozen(!frozen);
+
+async function copy() {
+  if (!current) return;
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': fetch(current.url).then(r => r.blob()) })]);
+    toast('Copied to clipboard');
+  } catch (e) { toast('Copy failed: ' + e.message, true); }
+}
+async function save() {
+  if (!current) return;
+  const blob = await (await fetch(current.url)).blob();
+  const a = Object.assign(document.createElement('a'), { href:URL.createObjectURL(blob), download:current.name });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast('Saved ' + current.name);
+}
+$('copy').onclick = copy;
+$('save').onclick = save;
+
+document.addEventListener('keydown', e => {
+  if (waiting) return e.preventDefault();
+  if (e.code === 'Space') { e.preventDefault(); setFrozen(!frozen); }
+  else if (e.metaKey && e.key === 'c' && !getSelection().toString()) { e.preventDefault(); copy(); }
+  else if (e.metaKey && e.key === 's') { e.preventDefault(); save(); }
+});
+
+if (FROM_FILE) findServer(); else poll();
+</script>
+</body>
+</html>
