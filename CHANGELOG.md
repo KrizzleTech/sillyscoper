@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2 (2026-12-27)
+
+- "Find scopes on network" searches every network the computer is on, not just the one with the internet connection
+- The address box accepts `ip:5555` as well as a plain address
+
 ## 1.0.1 (2026-12-26)
 
 - Keyboard shortcuts follow the operating system: Ctrl+C / Ctrl+S, or ⌘C / ⌘S on a Mac

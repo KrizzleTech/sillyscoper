@@ -9,13 +9,13 @@ scope (port 5555), serves the screen as PNGs and relays button/knob presses.
 With no IP it uses the last scope you picked, or finds one on the network.
 Opens http://localhost:8000 in your browser.
 """
-import argparse, concurrent.futures, ipaddress, json, math, socket, struct, threading, time, urllib.request, webbrowser, zlib
+import argparse, concurrent.futures, ipaddress, json, math, re, socket, struct, subprocess, threading, time, urllib.request, webbrowser, zlib
 from collections import OrderedDict
 from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 SCPI_PORT = 5555
 IDLE_STOP = 5.0          # stop grabbing when no browser has polled for this long
 KEEP_FRAMES = 30         # recent frames kept so a dragged image stays fetchable
@@ -129,14 +129,46 @@ def local_ipv4():
         return None
 
 
+def local_networks():
+    """Every IPv4 network this computer sits on, as (own address, network). A scope is often on a
+    different one from the internet connection (a second adapter, a shared or bridged link), so
+    looking only at the default route misses it."""
+    found = {}
+    for cmd, pattern in ((["ifconfig"], r"inet (\d+\.\d+\.\d+\.\d+)(?: -->\s*\S+)? netmask (0x[0-9a-f]{8}|\d+\.\d+\.\d+\.\d+)"),
+                         (["ip", "-o", "-4", "addr"], r"inet (\d+\.\d+\.\d+\.\d+)/(\d+)"),
+                         (["ipconfig"], r"IPv4[^\n]*?: (\d+\.\d+\.\d+\.\d+)[^\n]*\n[^\n]*?: (255\.\d+\.\d+\.\d+)")):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=3).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for ip, mask in re.findall(pattern, out):
+            try:
+                if mask.startswith("0x"):
+                    mask = str(ipaddress.ip_address(int(mask, 16)))
+                net = ipaddress.ip_network(f"{ip}/{mask}", strict=False)
+            except ValueError:
+                continue
+            if net.is_loopback or net.is_link_local:
+                continue
+            if net.num_addresses > 1024:              # a big network: only search the /24 around us
+                net = ipaddress.ip_network(f"{ip}/24", strict=False)
+            found[ip] = net
+        if found:
+            break
+    if not found:
+        me = local_ipv4()
+        if me:
+            found[me] = ipaddress.ip_network(f"{me}/24", strict=False)
+    return list(found.items())
+
+
 def discover(scan_fallback=True):
-    """Find LXI/VXI-11 instruments: ask every portmapper on the LAN (UDP 111)
+    """Find LXI/VXI-11 instruments: ask every portmapper on each local network (UDP 111)
     where the VXI-11 core service is; instruments answer with a real port.
-    If nothing answers, scan the local /24 for port 5555."""
-    me = local_ipv4()
-    targets = ["255.255.255.255"]
-    if me:
-        targets.append(str(ipaddress.ip_network(f"{me}/24", strict=False).broadcast_address))
+    If nothing answers, scan those networks for port 5555."""
+    nets = local_networks()
+    mine = {ip for ip, _ in nets}
+    targets = ["255.255.255.255"] + [str(net.broadcast_address) for _, net in nets]
     # Sun RPC CALL: PMAPPROC_GETPORT(prog=395183 VXI-11 core, vers=1, prot=TCP)
     pkt = struct.pack(">6I", 0x5C0E5C0E, 0, 2, 100000, 2, 3) + bytes(16) + struct.pack(">4I", 395183, 1, 6, 0)
     candidates = set()
@@ -156,10 +188,10 @@ def discover(scan_fallback=True):
                 continue
             if len(data) >= 28 and struct.unpack(">I", data[-4:])[0]:   # non-zero port = has VXI-11
                 candidates.add(ip)
-    with concurrent.futures.ThreadPoolExecutor(32) as ex:
+    with concurrent.futures.ThreadPoolExecutor(64) as ex:
         found = {ip: idn for ip, idn in zip(candidates, ex.map(identify, candidates)) if idn}
-        if not found and scan_fallback and me:
-            hosts = [str(h) for h in ipaddress.ip_network(f"{me}/24", strict=False).hosts() if str(h) != me]
+        if not found and scan_fallback:
+            hosts = sorted({str(h) for _, net in nets for h in net.hosts()} - mine, key=ipaddress.ip_address)
             for ip, idn in zip(hosts, ex.map(lambda h: identify(h, 0.4), hosts)):
                 if idn:
                     found[ip] = idn
@@ -588,6 +620,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"ok": False, "msg": "bad request"}, 400)
         if self.path == "/scope":
             ip = str(req.get("ip", "")).strip()
+            if ip.endswith(f":{SCPI_PORT}"):           # "192.168.1.50:5555" is fine too
+                ip = ip[:-len(f":{SCPI_PORT}")]
             try:
                 ipaddress.ip_address(ip)
             except ValueError:
